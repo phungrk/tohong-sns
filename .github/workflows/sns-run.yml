@@ -1,0 +1,67 @@
+name: sns-run
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: sns-run
+  cancel-in-progress: false
+env:
+  SNS_QUEUE_DIR: docs
+jobs:
+  run:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      THREADS_USER_ID: ${{ vars.THREADS_USER_ID }}
+      SNS_MEDIA_BASE_URL: ${{ vars.SNS_MEDIA_BASE_URL }}
+      SNS_APPROVAL_PUBLIC_KEYS: ${{ vars.SNS_APPROVAL_PUBLIC_KEYS }}
+      SNS_APPROVAL_ISSUE_URL: ${{ vars.SNS_APPROVAL_ISSUE_URL }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: lấy dữ liệu mới nhất
+        run: git pull -q --ff-only origin main
+      - name: nhận bài từ nhánh claude/*
+        run: |
+          export LC_ALL=C
+          git fetch -q origin '+refs/heads/claude/*:refs/remotes/origin/claude/*'
+          git for-each-ref --format='%(refname)' refs/remotes/origin/claude | while IFS= read -r ref; do
+            name="${ref#refs/remotes/origin/}"
+            [[ "$name" =~ ^claude/[a-z0-9][a-z0-9-]{0,62}$ ]] || continue
+            git cat-file -e "$ref:sns-data" 2>/dev/null || continue
+            tmp="$(mktemp -d)"
+            if git archive "$ref" sns-data | tar -x -C "$tmp"; then
+              bin/sns intake --from "$tmp/sns-data" || echo "intake: có file bị từ chối ở $name"
+            fi
+            rm -rf "$tmp"
+          done
+      - name: lưu bài vừa nhận
+        run: bash scripts/sns-persist.sh
+      - name: đăng bài tới giờ
+        env:
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          SNS_SLACK_WEBHOOK_URL: ${{ secrets.SNS_SLACK_WEBHOOK_URL }}
+          SNS_PERSIST_CMD: bash scripts/sns-persist.sh
+        run: |
+          rc=0
+          for turn in 1 2 3 4 5 6; do
+            rc=0
+            bin/sns run || rc=$?
+            bash scripts/sns-persist.sh
+            if [ "$rc" = 3 ] || ! grep -qs '"state": "publishing"' docs/posts/*.json; then
+              break
+            fi
+            if [ "$turn" != 6 ]; then
+              sleep 60
+            fi
+          done
+          exit "$rc"
+      - name: dựng trang lịch
+        if: always()
+        run: bin/sns calendar --out docs
+      - name: lưu trang lịch
+        if: always()
+        run: bash scripts/sns-persist.sh

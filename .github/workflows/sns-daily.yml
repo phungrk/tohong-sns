@@ -1,0 +1,43 @@
+name: sns-daily
+on:
+  schedule:
+    - cron: "7 1 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: sns-daily
+  cancel-in-progress: false
+env:
+  SNS_QUEUE_DIR: docs
+jobs:
+  daily:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      THREADS_USER_ID: ${{ vars.THREADS_USER_ID }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: lấy dữ liệu mới nhất
+        run: git pull -q --ff-only origin main
+      - name: lấy số liệu
+        env:
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          SNS_SLACK_WEBHOOK_URL: ${{ secrets.SNS_SLACK_WEBHOOK_URL }}
+        run: bin/sns metrics
+      - name: lưu số liệu
+        run: bash scripts/sns-persist.sh
+      - name: làm mới token
+        env:
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          SNS_SLACK_WEBHOOK_URL: ${{ secrets.SNS_SLACK_WEBHOOK_URL }}
+          SNS_SECRET_WRITER_TOKEN: ${{ secrets.SNS_SECRET_WRITER_TOKEN }}
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/newtoken"' EXIT
+          bin/sns token refresh --out "$RUNNER_TEMP/newtoken"
+          if [ -s "$RUNNER_TEMP/newtoken" ]; then
+            GH_TOKEN="$SNS_SECRET_WRITER_TOKEN" gh secret set THREADS_ACCESS_TOKEN --repo "$GITHUB_REPOSITORY" < "$RUNNER_TEMP/newtoken"
+          fi
+      - name: lưu sổ hạn token
+        run: bash scripts/sns-persist.sh

@@ -1,0 +1,51 @@
+name: sns-approve
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: sns-approve-${{ github.event.comment.id }}
+  cancel-in-progress: false
+env:
+  SNS_QUEUE_DIR: docs
+jobs:
+  approve:
+    if: github.ref == 'refs/heads/main' && github.event.comment.user.login == 'phungrk' && github.event.comment.performed_via_github_app == null && github.event.issue.pull_request == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SNS_APPROVAL_PUBLIC_KEYS: ${{ vars.SNS_APPROVAL_PUBLIC_KEYS }}
+      SNS_APPROVAL_KEY_ID: ${{ vars.SNS_APPROVAL_KEY_ID }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: ký duyệt
+        env:
+          SNS_APPROVAL_SIGNING_KEY: ${{ secrets.SNS_APPROVAL_SIGNING_KEY }}
+        run: bin/sns approve --event "$GITHUB_EVENT_PATH" > out.json
+      - name: lưu bền
+        id: persist
+        env:
+          SNS_APPROVAL_SIGNING_KEY: ${{ secrets.SNS_APPROVAL_SIGNING_KEY }}
+        run: bash scripts/sns-persist.sh --redo 'bin/sns approve --event "$GITHUB_EVENT_PATH" > out.json'
+      - name: báo đã lưu
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          python3 -c 'import json; print(json.load(open("out.json"))["reply_if_saved"].strip())' > "$RUNNER_TEMP/reply.txt"
+          if grep -q . "$RUNNER_TEMP/reply.txt"; then
+            gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/reply.txt"
+          fi
+      - name: báo chưa lưu được
+        if: failure() && steps.persist.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          python3 -c 'import json; print(json.load(open("out.json"))["reply_if_not_saved"].strip())' > "$RUNNER_TEMP/reply.txt" 2>/dev/null \
+            || echo "Chưa ghi được lượt duyệt (lỗi hệ thống). Anh hãy dán lại dòng /ok." > "$RUNNER_TEMP/reply.txt"
+          if grep -q . "$RUNNER_TEMP/reply.txt"; then
+            gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/reply.txt"
+          fi

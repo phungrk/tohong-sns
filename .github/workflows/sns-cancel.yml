@@ -1,0 +1,25 @@
+name: sns-cancel
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: Mã bài hoặc mã chuỗi cần huỷ
+        required: true
+        type: string
+permissions:
+  contents: write
+env:
+  SNS_QUEUE_DIR: docs
+jobs:
+  cancel:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANCEL_ID: ${{ inputs.id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: huỷ
+        run: bin/sns cancel "$CANCEL_ID" --by workflow
+      - name: lưu bền
+        run: bash scripts/sns-persist.sh --redo 'bin/sns cancel "$CANCEL_ID" --by workflow'
